@@ -8,6 +8,7 @@
 	let cubes: RainbowCube3D[] = [];
 	let mouse = { x: undefined as number | undefined, y: undefined as number | undefined };
 	let rafId: number | undefined;
+	let lastFrameTime: number | undefined;
 	let destroyed = false;
 
 	class POINT3D {
@@ -28,10 +29,14 @@
 		z: number;
 		vx: number;
 		vy: number;
+		ix: number;
+		iy: number;
 		rx: number;
 		ry: number;
 		vrx: number;
 		vry: number;
+		irx: number;
+		iry: number;
 		hueOffset: number;
 		vertices: POINT3D[];
 		faces: number[][];
@@ -63,10 +68,14 @@
 			this.z = Math.random() * 0.5 + 0.5;
 			this.vx = (Math.random() - 0.5) * 0.5;
 			this.vy = (Math.random() - 0.5) * 0.5;
+			this.ix = 0;
+			this.iy = 0;
 			this.rx = Math.random() * Math.PI * 2;
 			this.ry = Math.random() * Math.PI * 2;
-			this.vrx = (Math.random() - 0.5) * 0.015;
-			this.vry = (Math.random() - 0.5) * 0.015;
+			this.vrx = (Math.random() < 0.5 ? -1 : 1) * (0.0035 + Math.random() * 0.007);
+			this.vry = (Math.random() < 0.5 ? -1 : 1) * (0.0035 + Math.random() * 0.007);
+			this.irx = 0;
+			this.iry = 0;
 			this.hueOffset = Math.random() * 360;
 		}
 
@@ -77,12 +86,12 @@
 			};
 		}
 
-		update() {
-			this.x += this.vx * this.z;
-			this.y += this.vy * this.z;
-			this.rx += this.vrx;
-			this.ry += this.vry;
+		update(dt: number) {
+			const attack = 1 - Math.pow(0.55, dt);
+			const releaseLinear = Math.pow(0.94, dt);
+			const releaseSpin = Math.pow(0.95, dt);
 
+			let inRange = false;
 			if (!isMobile && mouse.x !== undefined && mouse.y !== undefined) {
 				const dx = this.x - mouse.x;
 				const dy = this.y - mouse.y;
@@ -90,16 +99,58 @@
 				const radius = 300;
 
 				if (dist > 0 && dist < radius) {
+					inRange = true;
 					const force = (radius - dist) / radius;
-					this.x += (dx / dist) * force * 2;
-					this.y += (dy / dist) * force * 2;
-					this.rx += this.vrx * 2;
-					this.ry += this.vry * 2;
+					const targetIx = (dx / dist) * force * 3.0;
+					const targetIy = (dy / dist) * force * 3.0;
+					const targetIrx = this.vrx * (1 + force * 2.0);
+					const targetIry = this.vry * (1 + force * 2.0);
+
+					const targetSpeed = Math.hypot(targetIx, targetIy);
+					const currentSpeed = Math.hypot(this.ix, this.iy);
+					const sameDirection = this.ix * targetIx + this.iy * targetIy >= 0;
+
+					if (!sameDirection || targetSpeed >= currentSpeed) {
+						this.ix += (targetIx - this.ix) * attack;
+						this.iy += (targetIy - this.iy) * attack;
+					} else {
+						this.ix = this.ix * releaseLinear + targetIx * (1 - releaseLinear);
+						this.iy = this.iy * releaseLinear + targetIy * (1 - releaseLinear);
+					}
+
+					if (Math.abs(targetIrx) >= Math.abs(this.irx)) {
+						this.irx += (targetIrx - this.irx) * attack;
+					} else {
+						this.irx = this.irx * releaseSpin + targetIrx * (1 - releaseSpin);
+					}
+
+					if (Math.abs(targetIry) >= Math.abs(this.iry)) {
+						this.iry += (targetIry - this.iry) * attack;
+					} else {
+						this.iry = this.iry * releaseSpin + targetIry * (1 - releaseSpin);
+					}
 				}
 			}
 
+			if (!inRange) {
+				this.ix *= releaseLinear;
+				this.iy *= releaseLinear;
+				this.irx *= releaseSpin;
+				this.iry *= releaseSpin;
+			}
+
+			this.x += (this.vx * this.z + this.ix) * dt;
+			this.y += (this.vy * this.z + this.iy) * dt;
+			this.rx += (this.vrx + this.irx) * dt;
+			this.ry += (this.vry + this.iry) * dt;
+
+			if (Math.abs(this.ix) < 0.0005) this.ix = 0;
+			if (Math.abs(this.iy) < 0.0005) this.iy = 0;
+			if (Math.abs(this.irx) < 0.00001) this.irx = 0;
+			if (Math.abs(this.iry) < 0.00001) this.iry = 0;
+
 			// Include the rotated corners and half the stroke so wrapping happens off-screen.
-			const margin = isMobile ? Math.sqrt(3) * this.size + 16 : 150;
+			const margin = Math.sqrt(3) * this.size + 20;
 			if (this.x < -margin) this.x = width + margin;
 			if (this.x > width + margin) this.x = -margin;
 			if (this.y < -margin) this.y = height + margin;
@@ -227,15 +278,18 @@
 		}
 	}
 
-	function animate() {
+	function animate(now: number) {
 		if (destroyed || !canvas) return;
 		const ctx = canvas.getContext('2d');
 		if (!ctx) return;
 
+		const dt = lastFrameTime === undefined ? 1 : Math.min((now - lastFrameTime) / (1000 / 60), 2);
+		lastFrameTime = now;
+
 		ctx.clearRect(0, 0, width, height);
 
 		for (let i = 0; i < cubes.length; i++) {
-			cubes[i].update();
+			cubes[i].update(dt);
 			cubes[i].draw(ctx);
 		}
 
@@ -244,8 +298,9 @@
 
 	onMount(() => {
 		destroyed = false;
+		lastFrameTime = undefined;
 		resize();
-		animate();
+		rafId = requestAnimationFrame(animate);
 
 		const handleResize = () => resize();
 		const handleMouseMove = (e: MouseEvent) => {
@@ -364,8 +419,8 @@
 		transform: translate(-50%, -50%);
 		z-index: 10;
 		background: linear-gradient(135deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.08));
-		backdrop-filter: blur(16px) saturate(115%);
 		-webkit-backdrop-filter: blur(16px) saturate(115%);
+		backdrop-filter: blur(16px) saturate(115%);
 		padding: 4.5rem 4rem;
 		border-radius: 28px;
 		border: 1px solid rgba(255, 255, 255, 0.3);

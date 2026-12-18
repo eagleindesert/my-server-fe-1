@@ -37,6 +37,10 @@ export default defineConfig({
 		})
 	],
 
+	build: {
+		cssTarget: ['chrome107', 'edge107', 'firefox104', 'safari16']
+	},
+
 	test: {
 		expect: { requireAssertions: true },
 
