@@ -7,6 +7,8 @@
 	let isMobile = false;
 	let cubes: RainbowCube3D[] = [];
 	let mouse = { x: undefined as number | undefined, y: undefined as number | undefined };
+	let rafId: number | undefined;
+	let destroyed = false;
 
 	class POINT3D {
 		x: number;
@@ -68,7 +70,7 @@
 			this.hueOffset = Math.random() * 360;
 		}
 
-		project(x: number, y: number, z: number) {
+		project(x: number, y: number) {
 			return {
 				x: this.x + x * this.size,
 				y: this.y + y * this.size
@@ -113,7 +115,7 @@
 				return { x: x1, y: y1, z: z2 };
 			});
 
-			let projectedPoints = transformedVertices.map((v) => this.project(v.x, v.y, v.z));
+			let projectedPoints = transformedVertices.map((v) => this.project(v.x, v.y));
 
 			const lightDir = { x: 0.5, y: -0.8, z: -1 };
 			const len = Math.sqrt(lightDir.x ** 2 + lightDir.y ** 2 + lightDir.z ** 2);
@@ -182,7 +184,7 @@
 
 	function initCubes() {
 		cubes = [];
-		const densityCount = Math.floor((width * height) / 100000);
+		const densityCount = Math.min(Math.floor((width * height) / 100000), 30);
 		const numCubes = isMobile ? 6 : densityCount;
 		for (let i = 0; i < numCubes; i++) {
 			const cube = new RainbowCube3D();
@@ -204,7 +206,7 @@
 
 		const previousWidth = width;
 		const previousHeight = height;
-		const dpr = Math.max(window.devicePixelRatio || 1, 2);
+		const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 2), 3);
 		width = nextWidth;
 		height = nextHeight;
 		isMobile = width <= 768;
@@ -214,7 +216,7 @@
 		if (ctx) {
 			ctx.scale(dpr, dpr);
 		}
-		if (preserveCubes) {
+		if (preserveCubes && previousWidth > 0 && previousHeight > 0) {
 			// Keep the same cubes when the mobile viewport changes (e.g. browser toolbar).
 			for (const cube of cubes) {
 				cube.x *= width / previousWidth;
@@ -226,6 +228,7 @@
 	}
 
 	function animate() {
+		if (destroyed || !canvas) return;
 		const ctx = canvas.getContext('2d');
 		if (!ctx) return;
 
@@ -236,10 +239,11 @@
 			cubes[i].draw(ctx);
 		}
 
-		requestAnimationFrame(animate);
+		rafId = requestAnimationFrame(animate);
 	}
 
 	onMount(() => {
+		destroyed = false;
 		resize();
 		animate();
 
@@ -258,6 +262,11 @@
 		window.addEventListener('mouseleave', handleMouseLeave);
 
 		return () => {
+			destroyed = true;
+			if (rafId !== undefined) {
+				cancelAnimationFrame(rafId);
+				rafId = undefined;
+			}
 			window.removeEventListener('resize', handleResize);
 			window.removeEventListener('mousemove', handleMouseMove);
 			window.removeEventListener('mouseleave', handleMouseLeave);
@@ -321,9 +330,6 @@
 <footer>&copy; 2026 Tory's Server. All Rights Reserved.</footer>
 
 <style>
-	@import url('https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@700&display=swap');
-	@import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css');
-
 	:global(body) {
 		margin: 0;
 		padding: 0;

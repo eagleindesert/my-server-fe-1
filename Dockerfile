@@ -32,4 +32,7 @@ COPY --from=builder --chown=101:101 /app/build /usr/share/nginx/html
 # Keep port 4173 for compatibility with existing Kubernetes Service/Deployment
 EXPOSE 4173
 
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+  CMD ["wget", "-q", "--spider", "http://127.0.0.1:4173/"]
+
 CMD ["nginx", "-g", "daemon off;"]

@@ -1,3 +1,7 @@
 @plugin '@tailwindcss/forms';
 @plugin '@tailwindcss/typography';
 @import 'tailwindcss';
+
+.app-root {
+	display: contents;
+}

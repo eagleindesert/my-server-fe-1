@@ -1,67 +1,144 @@
-name: CI/CD Pipeline (Build and Update Manifest)
+name: CI/CD Pipeline (Verify, Scan, Build and Update Manifest)
 
 on:
   push:
     branches:
       - main
 
+permissions:
+  contents: read
+
 env:
-  IMAGE_NAME: eagleindesert/fe-my-server-1
+  IMAGE_NAME: ${{ vars.IMAGE_NAME || 'eagleindesert/fe-my-server-1' }}
+  MANIFEST_REPO: ${{ vars.MANIFEST_REPO || 'eagleindesert/my-server-manifests' }}
+  MANIFEST_PATH: ${{ vars.MANIFEST_PATH || 'clusters/my-cluster/deployment.yaml' }}
 
 jobs:
-  build-and-deploy:
-    # 깃허브가 제공하는 고성능 MS 클라우드 서버에서 실행설정
+  verify:
     runs-on: ubuntu-24.04-arm
-
+    permissions:
+      contents: read
     steps:
-      # 1. 현재 레포지토리 코드 가져오기
       - name: Checkout Source Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
 
-      # 2. Docker Buildx 설정 (멀티 플랫폼 캐싱 및 빌드 최적화 목적, 네이티브 ARM 서버에서는 QEMU 가상화가 필요 없음)
+      - name: Set up Node.js
+        uses: actions/setup-node@1d0ff469b7ec7b3cb9d8673fde0c81c44821de2a # v4.2.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Audit Dependencies
+        run: npm audit --audit-level=moderate
+
+      - name: Lint and Typecheck
+        run: |
+          npm run lint
+          npm run check
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Tests and Build
+        run: |
+          npm test
+          npm run build
+
+  build-and-deploy:
+    needs: verify
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
 
-      # 3. 도커 허브 로그인 (Settings > Secrets에서 토큰 셋팅 필요)
+      - name: Build Local Image for Vulnerability Scan
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        with:
+          context: .
+          platforms: linux/arm64
+          load: true
+          tags: local-scan:${{ github.run_number }}
+
+      - name: Scan Image with Trivy
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+        with:
+          image-ref: local-scan:${{ github.run_number }}
+          format: 'table'
+          exit-code: '1'
+          ignore-unfixed: true
+          severity: 'CRITICAL,HIGH'
+
       - name: Log in to Docker Hub
-        uses: docker/login-action@v3
+        uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772 # v3.4.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      # 4. ARM용 네이티브 초고속 빌드 및 푸시 (github.run_number가 젠킨스의 BUILD_NUMBER 역할)
       - name: Build and Push Docker Image (ARM64)
-        uses: docker/build-push-action@v5
+        id: build_push
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
         with:
           context: .
           platforms: linux/arm64
           push: true
-          tags: |
-            ${{ env.IMAGE_NAME }}:${{ github.run_number }}
-            ${{ env.IMAGE_NAME }}:latest
+          tags: ${{ env.IMAGE_NAME }}:${{ github.run_number }}
 
-      # 5. 매니페스트 저장소 클론 (다른 저장소에 안전하게 접근하기 위해 PAT(Personal Access Token) 토큰 필요)
       - name: Checkout Manifest Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          repository: eagleindesert/my-server-manifests
+          repository: ${{ env.MANIFEST_REPO }}
           token: ${{ secrets.MANIFEST_REPO_PAT }}
+          persist-credentials: false
           path: manifests
 
-      # 6. 매니페스트 파일 내 Tag 업데이트 후 커밋 및 푸시
-      - name: Update Kubernetes Manifest
+      - name: Update Kubernetes Manifest with Immutable Digest
+        env:
+          IMAGE_TAG: ${{ github.run_number }}
+          IMAGE_DIGEST: ${{ steps.build_push.outputs.digest }}
+          MANIFEST_REPO_PAT: ${{ secrets.MANIFEST_REPO_PAT }}
         run: |
           cd manifests
-          sed -i "s|image: ${{ env.IMAGE_NAME }}:.*|image: ${{ env.IMAGE_NAME }}:${{ github.run_number }}|g" clusters/my-cluster/deployment.yaml
+          python3 - <<'PY'
+          import os, re, sys
+          path = os.environ['MANIFEST_PATH']
+          image = os.environ['IMAGE_NAME']
+          tag = os.environ['IMAGE_TAG']
+          digest = os.environ['IMAGE_DIGEST']
+          if not digest.startswith('sha256:'):
+            sys.exit(f'Unexpected image digest: {digest}')
+          with open(path, 'r', encoding='utf-8') as f:
+            content = f.read()
+          pattern = re.compile(
+            r'^(\s*image:\s*)' + re.escape(image) + r'(?::[^\s#@]+)?(?:@sha256:[a-f0-9]+)?(\s*(?:#.*)?)$',
+            re.MULTILINE
+          )
+          new_content, count = pattern.subn(rf'\1{image}:{tag}@{digest}\2', content)
+          if count == 0:
+            sys.exit(f'No matching image line for {image} in {path}')
+          with open(path, 'w', encoding='utf-8') as f:
+            f.write(new_content)
+          PY
 
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-
-          git add clusters/my-cluster/deployment.yaml
+          git add "$MANIFEST_PATH"
 
           if git diff --staged --quiet; then
-            echo "No changes in deployment.yaml. Skipping commit."
+            echo "No changes in $MANIFEST_PATH. Skipping commit."
           else
-            git commit -m "Update frontend image to build #${{ github.run_number }}"
-            git push origin main
+            git commit -m "Update frontend image to build #$IMAGE_TAG"
+            AUTH_HEADER=$(printf 'x-access-token:%s' "$MANIFEST_REPO_PAT" | base64 -w0)
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH_HEADER" push origin main
           fi
