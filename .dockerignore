@@ -13,6 +13,7 @@ build
 .vscode
 .prettierrc
 .prettierignore
+.trivyignore
 Dockerfile
 docker-compose.yml
 README.md

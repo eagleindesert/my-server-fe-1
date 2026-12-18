@@ -1,0 +1,6 @@
+# Temporary exceptions while Alpine 3.24 ARM64 repositories still serve busybox 1.37.0-r32.
+# Both vulnerabilities are non-exploitable in this static read-only Nginx container and auto-expire.
+# CVE-2026-124747: busybox wget FTP resume heap overflow (container never uses wget over FTP)
+CVE-2026-124747 exp:2027-01-31
+# CVE-2026-38754: busybox ash ifsbreakup() DoS (container never runs shell on untrusted input)
+CVE-2026-38754 exp:2027-01-31
