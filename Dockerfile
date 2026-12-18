@@ -18,9 +18,9 @@ RUN npm run build
 # Stage 2: Serve static files with unprivileged Nginx
 FROM nginx/nginx-unprivileged:stable-alpine AS runner
 
-# Remove default Nginx web root files before copying static build output
+# Apply Alpine security patches and remove default Nginx web root files
 USER root
-RUN rm -rf /usr/share/nginx/html/*
+RUN apk upgrade --no-cache && rm -rf /usr/share/nginx/html/*
 USER 101
 
 # Copy custom Nginx config (listening on port 4173)
