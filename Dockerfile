@@ -1,39 +1,35 @@
-# Stage 1: Build the application
-FROM node:20-alpine AS builder
+# Stage 1: Build the static SvelteKit application
+FROM node:22-alpine AS builder
 
 WORKDIR /app
 
 # Copy package.json and package-lock.json first to leverage Docker cache
 COPY package.json package-lock.json ./
 
-# Install dependencies
-# Using ci (clean install) for reproducible builds
+# Install dependencies cleanly
 RUN npm ci
 
 # Copy the rest of the application code
 COPY . .
 
-# Build the SvelteKit application
+# Build static assets into /app/build
 RUN npm run build
-# Prune development dependencies to keep the image small
-# skipped npm prune to keep vite for preview
 
-# Stage 2: Run the application
-FROM node:20-alpine AS runner
+# Stage 2: Serve static files with unprivileged Nginx
+FROM nginx/nginx-unprivileged:stable-alpine AS runner
 
-WORKDIR /app
+# Remove default Nginx web root files before copying static build output
+USER root
+RUN rm -rf /usr/share/nginx/html/*
+USER 101
 
-# Copy necessary files from the builder stage
-COPY --from=builder /app/.svelte-kit ./.svelte-kit
-COPY --from=builder /app/node_modules ./node_modules
-COPY --from=builder /app/package.json ./package.json
-COPY --from=builder /app/svelte.config.js ./svelte.config.js
-COPY --from=builder /app/vite.config.ts ./vite.config.ts
-COPY --from=builder /app/static ./static
+# Copy custom Nginx config (listening on port 4173)
+COPY --chown=101:101 nginx.conf /etc/nginx/conf.d/default.conf
 
-# Expose the port Vite preview runs on (default 4173, but we can verify)
+# Copy only the generated static build output
+COPY --from=builder --chown=101:101 /app/build /usr/share/nginx/html
+
+# Keep port 4173 for compatibility with existing Kubernetes Service/Deployment
 EXPOSE 4173
 
-# Start the application using vite preview
-# --host 0.0.0.0 is crucial for Docker networking to work
-CMD ["npm", "run", "preview", "--", "--host", "0.0.0.0"]
+CMD ["nginx", "-g", "daemon off;"]

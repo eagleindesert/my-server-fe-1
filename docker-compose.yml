@@ -2,6 +2,4 @@ services:
   app:
     build: .
     ports:
-      - "4173:4173"
-    environment:
-      - NODE_ENV=production
+      - '4173:4173'
